@@ -70,6 +70,7 @@ Run `xui-mult` to open the dashboard:
 │  2  Show multiplier & clients                                            │
 │  3  Remove multiplier (back to 1.00x)                                    │
 │  4  Service status & logs                                                │
+│  5  Uninstall xui-mult                                                   │
 │  0  Exit                                                                 │
 ╰──────────────────────────────────────────────────────────────────────────╯
 ```
@@ -82,6 +83,7 @@ Run `xui-mult` to open the dashboard:
 | `xui-mult status` | Health check; exit code 1 on problems |
 | `xui-mult db` | Which database is used (and a connection test); `db set <file or DSN>` pins one, `db auto` follows the panel |
 | `xui-mult logs [-f] [-n N]` | Service logs, including every tick's billing |
+| `xui-mult uninstall [--purge]` | Stop the service, drop the ledger, remove the install (`--purge` also deletes `/etc/xui-mult`) |
 
 ```bash
 xui-mult set 1.2         # whole panel pays 1.2x from now on
@@ -89,6 +91,7 @@ xui-mult list            # multiplier, clients, extra billed
 xui-mult remove          # back to 1.0x
 xui-mult status          # health check
 xui-mult logs -f         # live billing
+xui-mult uninstall       # remove the service (keeps settings unless --purge)
 ```
 
 ## PostgreSQL
@@ -179,21 +182,19 @@ Clients and the usage already billed are not touched, and settings stay in `/etc
 
 ## فارسی
 
-<div dir="rtl">
+<div dir="rtl" align="right">
 
-### معرفی
-**xui-mult** یک سرویس و ابزار خط فرمان سبک برای پنل 3X-UI است که **یک ضریب سراسری** روی کل پنل می‌گذارد.
-با ضریب ۱٫۲، همه‌ی کلاینت‌هایی که به هر اینباندی وصل‌اند، حتی کلاینت‌هایی که بعداً اضافه می‌شوند، ۱٫۲ برابر
-مصرفشان حساب می‌شوند. نیازی به تنظیم جداگانه برای هر کاربر یا هر اینباند نیست.
+<h3 align="right">معرفی</h3>
 
-<strong>چرا سراسری، نه per-inbound؟</strong> 3X-UI برای هر ایمیل کلاینت فقط یک شمارنده‌ی ترافیک دارد
-(Xray فقط مجموع `user>>>EMAIL` را می‌دهد). وقتی همان کلاینت‌ها روی چند اینباند تانل هستند — ست‌آپ معمول —
-«ضریب روی اینباند #۲» عملاً کل ترافیک همان کاربر را ضریب می‌زد. نسخه‌ی ۳ این را صادقانه کرده: یک ضریب برای کل پنل.
+<p dir="rtl" align="right"><b>xui-mult</b> یک سرویس و ابزار خط فرمان سبک برای پنل 3X-UI است که <b>یک ضریب سراسری</b> روی کل پنل می‌گذارد. با ضریب ۱٫۲، همه‌ی کلاینت‌هایی که به هر اینباندی وصل‌اند، حتی کلاینت‌هایی که بعداً اضافه می‌شوند، ۱٫۲ برابر مصرفشان حساب می‌شوند. نیازی به تنظیم جداگانه برای هر کاربر یا هر اینباند نیست.</p>
 
-### نصب
-هر دو گام را روی سرور پنل و با کاربر root اجرا کنید.
+<p dir="rtl" align="right"><b>چرا سراسری، نه per-inbound؟</b> 3X-UI برای هر ایمیل کلاینت فقط یک شمارنده‌ی ترافیک دارد (Xray فقط مجموع <code dir="ltr">user&gt;&gt;&gt;EMAIL</code> را می‌دهد). وقتی همان کلاینت‌ها روی چند اینباند تانل هستند — ست‌آپ معمول — «ضریب روی اینباند #۲» عملاً کل ترافیک همان کاربر را ضریب می‌زد. نسخه‌ی ۳ این را صادقانه کرده: یک ضریب برای کل پنل.</p>
 
-**گام ۱: پشتیبان‌گیری از دیتابیس فعلی (پیشنهادی)**
+<h3 align="right">نصب</h3>
+
+<p dir="rtl" align="right">هر دو گام را روی سرور پنل و با کاربر root اجرا کنید.</p>
+
+<p dir="rtl" align="right"><b>گام ۱: پشتیبان‌گیری از دیتابیس فعلی (پیشنهادی)</b></p>
 
 </div>
 
@@ -201,9 +202,9 @@ Clients and the usage already billed are not touched, and settings stay in `/etc
 cp /etc/x-ui/x-ui.db /root/x-ui.db.bak
 ```
 
-<div dir="rtl">
+<div dir="rtl" align="right">
 
-**گام ۲: اجرای نصب‌کننده**
+<p dir="rtl" align="right"><b>گام ۲: اجرای نصب‌کننده</b></p>
 
 </div>
 
@@ -211,17 +212,17 @@ cp /etc/x-ui/x-ui.db /root/x-ui.db.bak
 bash <(curl -Ls https://raw.githubusercontent.com/mahdizo3181/-3x-ui-multiplier/main/dist/install.sh)
 ```
 
-<div dir="rtl">
+<div dir="rtl" align="right">
 
-پس از نصب، منوی برنامه خودکار باز می‌شود. پیش‌نیازها: لینوکس با systemd، پایتون ۳٫۹ یا بالاتر، و 3X-UI نسخه‌ی v3.8.5 روی SQLite **یا PostgreSQL**.
+<p dir="rtl" align="right">پس از نصب، منوی برنامه خودکار باز می‌شود. پیش‌نیازها: لینوکس با systemd، پایتون ۳٫۹ یا بالاتر، و 3X-UI نسخه‌ی v3.8.5 روی SQLite <b>یا PostgreSQL</b>.</p>
 
-اگر از v2 ارتقا می‌دهید، نقشه‌ی قدیمی `inbounds` در کانفیگ به‌صورت خودکار مهاجرت می‌شود و بالاترین ضریب قبلی
-به ضریب سراسری پنل تبدیل می‌شود.
+<p dir="rtl" align="right">اگر از v2 ارتقا می‌دهید، نقشه‌ی قدیمی <code dir="ltr">inbounds</code> در کانفیگ به‌صورت خودکار مهاجرت می‌شود و بالاترین ضریب قبلی به ضریب سراسری پنل تبدیل می‌شود.</p>
 
-### پشتیبانی از PostgreSQL
-نیازی به تنظیم نیست. نصب‌کننده نوع دیتابیس پنل را از فایل تنظیمات سرویس خودش (`/etc/default/x-ui` یا `/etc/sysconfig/x-ui` یا `/etc/conf.d/x-ui`، مقدارهای `XUI_DB_TYPE` و `XUI_DB_DSN`) تشخیص می‌دهد، درایور پایتون (`python3-psycopg2`) را نصب می‌کند و پیش از راه‌اندازی اتصال را آزمایش می‌کند. رمز دیتابیس هرگز چاپ یا لاگ نمی‌شود. برای اتصال دلخواه: `xui-mult db set 'postgres://…'` و برای برگشت: `xui-mult db auto`.
+<h3 align="right">پشتیبانی از PostgreSQL</h3>
 
-### دستورات کاربردی
+<p dir="rtl" align="right">نیازی به تنظیم نیست. نصب‌کننده نوع دیتابیس پنل را از فایل تنظیمات سرویس خودش (<code dir="ltr">/etc/default/x-ui</code> یا <code dir="ltr">/etc/sysconfig/x-ui</code> یا <code dir="ltr">/etc/conf.d/x-ui</code>، مقدارهای <code dir="ltr">XUI_DB_TYPE</code> و <code dir="ltr">XUI_DB_DSN</code>) تشخیص می‌دهد، درایور پایتون (<code dir="ltr">python3-psycopg2</code>) را نصب می‌کند و پیش از راه‌اندازی اتصال را آزمایش می‌کند. رمز دیتابیس هرگز چاپ یا لاگ نمی‌شود. برای اتصال دلخواه: <code dir="ltr">xui-mult db set 'postgres://…'</code> و برای برگشت: <code dir="ltr">xui-mult db auto</code>.</p>
+
+<h3 align="right">دستورات کاربردی</h3>
 
 </div>
 
@@ -233,11 +234,12 @@ xui-mult remove           # برگرداندن پنل به ضریب ۱
 xui-mult status           # بررسی سلامت سرویس
 xui-mult db               # دیتابیس در حال استفاده (SQLite یا PostgreSQL) و آزمایش اتصال
 xui-mult logs -f          # لاگ زنده‌ی محاسبه‌ها
+xui-mult uninstall        # حذف سرویس (تنظیمات می‌ماند مگر با --purge)
 ```
 
-<div dir="rtl">
+<div dir="rtl" align="right">
 
-### حذف
+<h3 align="right">حذف</h3>
 
 </div>
 
@@ -245,8 +247,8 @@ xui-mult logs -f          # لاگ زنده‌ی محاسبه‌ها
 bash <(curl -Ls https://raw.githubusercontent.com/mahdizo3181/-3x-ui-multiplier/main/dist/install.sh) uninstall
 ```
 
-<div dir="rtl">
+<div dir="rtl" align="right">
 
-سرویس و جدول دفتر حساب حذف می‌شوند. کلاینت‌ها و مصرفِ ثبت‌شده دست نمی‌خورند.
+<p dir="rtl" align="right">سرویس و جدول دفتر حساب حذف می‌شوند. کلاینت‌ها و مصرفِ ثبت‌شده دست نمی‌خورند.</p>
 
 </div>

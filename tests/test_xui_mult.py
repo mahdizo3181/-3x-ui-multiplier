@@ -592,6 +592,39 @@ class CliTests:
         self.assertIn("Database " + {"sqlite": "SQLite", "postgres": "PostgreSQL"}[self.kind], out)
         self.assertNotIn("secret", out, "the DSN password never reaches the screen")
 
+    def test_uninstall_removes_install_and_keeps_or_purges_settings(self):
+        self.seed("b", [2])
+        self.set(1.2)
+        self.tick()
+        app, bin_, unit = (os.path.join(self.tmp, p) for p in ("usr", "bin/xui-mult", "unit.service"))
+        os.makedirs(app)
+        open(os.path.join(app, "xui_mult.py"), "w").close()
+        os.makedirs(os.path.dirname(bin_), exist_ok=True)
+        for p in (bin_, unit):
+            open(p, "w").close()
+        xm.APP_DIR, xm.BIN_PATH, xm.UNIT_PATH = app, bin_, unit
+        os.makedirs(xm.RUN_DIR, exist_ok=True)
+        with open(xm.STATUS_PATH, "w") as f:
+            f.write("{}")
+        rc, out = self.main("uninstall")
+        self.assertEqual(rc, 0)
+        self.assertFalse(os.path.exists(app))
+        self.assertFalse(os.path.exists(bin_))
+        self.assertFalse(os.path.exists(unit))
+        self.assertFalse(os.path.exists(xm.RUN_DIR))
+        self.assertTrue(os.path.exists(xm.CONF_PATH), "settings are kept by default")
+        with xm.db_connect(self.db, ledger=False) as db:
+            self.assertFalse(db.table_exists("xui_mult_ledger"))
+        self.assertIn("Settings kept", out)
+        # purge on a second install-shaped tree
+        os.makedirs(app)
+        open(bin_, "w").close()
+        open(unit, "w").close()
+        rc, out = self.main("uninstall", "--purge")
+        self.assertEqual(rc, 0)
+        self.assertFalse(os.path.exists(xm.CONF_DIR))
+        self.assertIn("including settings", out)
+
 
 class TestBillingSQLite(BillingTests, Base):
     pass

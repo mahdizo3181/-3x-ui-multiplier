@@ -68,6 +68,9 @@ SERVICE = "xui-mult"
 
 CONF_DIR = os.environ.get("XUI_MULT_CONF_DIR", "/etc/xui-mult")
 RUN_DIR = os.environ.get("XUI_MULT_RUN_DIR", "/run/xui-mult")
+APP_DIR = os.environ.get("XUI_MULT_APP_DIR", "/usr/local/xui-mult")
+BIN_PATH = os.environ.get("XUI_MULT_BIN", "/usr/local/bin/xui-mult")
+UNIT_PATH = os.environ.get("XUI_MULT_UNIT", f"/etc/systemd/system/{SERVICE}.service")
 CONF_PATH = os.path.join(CONF_DIR, "config.json")
 STATUS_PATH = os.path.join(RUN_DIR, "status.json")
 DEFAULT_DB = "/etc/x-ui/x-ui.db"
@@ -1101,6 +1104,27 @@ def op_drop_ledger():
         db.run("DROP TABLE IF EXISTS tunnel_multiplier_ledger")     # from 1.x
 
 
+def op_uninstall(purge_config=False):
+    """Stop the service, drop the ledger, remove the install (same as `install.sh uninstall`)."""
+    sh(["systemctl", "stop", SERVICE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        op_drop_ledger()
+    except (XMError, OSError) + DB_ERRORS as e:
+        warn(f"could not drop the ledger table ({e}); drop it by hand if you like")
+    sh(["systemctl", "disable", "--now", SERVICE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for path in (UNIT_PATH, BIN_PATH):
+        with contextlib.suppress(FileNotFoundError, PermissionError, IsADirectoryError):
+            os.unlink(path)
+    shutil.rmtree(APP_DIR, ignore_errors=True)
+    shutil.rmtree(RUN_DIR, ignore_errors=True)
+    sh(["systemctl", "daemon-reload"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if purge_config:
+        shutil.rmtree(CONF_DIR, ignore_errors=True)
+        ok("xui-mult removed (including settings)")
+    else:
+        ok(f"xui-mult removed. Settings kept in {CONF_DIR} (delete with: rm -rf {CONF_DIR})")
+
+
 def read_status():
     try:
         with open(STATUS_PATH) as f:
@@ -1201,6 +1225,7 @@ MENU = [
     ("2", "Show multiplier & clients"),
     ("3", "Remove multiplier (back to 1.00x)"),
     ("4", "Service status & logs"),
+    ("5", "Uninstall xui-mult"),
     ("0", "Exit"),
 ]
 
@@ -1230,7 +1255,8 @@ def dashboard():
         rows.append(kv("Database", {"postgres": "PostgreSQL", "sqlite": "SQLite"}.get(st["backend"], st["backend"])
                        + C.dim(f" · {st.get('tick_ms', 0)} ms/tick · {st.get('clients', 0)} clients"), width))
     rows.append(SEP)
-    rows += [f" {C.dim(key) if key == '0' else C.title(key)}  {C.dim(label) if key == '0' else label}"
+    rows += [f" {C.dim(key) if key in ('0', '5') else C.title(key)}  "
+             f"{C.dim(label) if key == '0' else (C.yellow(label) if key == '5' else label)}"
              for key, label in MENU]
     print(card(f"xui-mult v{VERSION}", rows))
 
@@ -1269,6 +1295,15 @@ def menu():
                 if confirm("\nFollow live billing? (Ctrl+C to go back)", True):
                     op_logs(follow=True, lines=20)
                 continue
+            elif choice == "5":
+                warn("This stops the service, drops the billing ledger, and removes xui-mult.")
+                info("Client traffic already billed stays on the panel.")
+                if not confirm("\nUninstall xui-mult?", False):
+                    info("cancelled")
+                else:
+                    purge = confirm(f"Also delete settings in {CONF_DIR}?", False)
+                    op_uninstall(purge)
+                    return 0
             else:
                 bad("unknown option")
         except KeyboardInterrupt:
@@ -1302,6 +1337,8 @@ def build_parser():
     s = sp.add_parser("db", help="which database is used: show (default), `set <SQLite file | PostgreSQL DSN>`, `auto`")
     s.add_argument("action", nargs="?", choices=("show", "set", "auto"), default="show")
     s.add_argument("value", nargs="?")
+    s = sp.add_parser("uninstall", help="stop the service, drop the ledger, remove the install")
+    s.add_argument("--purge", action="store_true", help=f"also delete settings in {CONF_DIR}")
     sp.add_parser("drop-ledger", help=argparse.SUPPRESS)
     s = sp.add_parser("logs", help="service logs with the billing of every tick")
     s.add_argument("-f", "--follow", action="store_true")
@@ -1320,7 +1357,7 @@ def main(argv=None):
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s", stream=sys.stdout)
     else:
         logging.basicConfig(level=logging.WARNING, format="%(message)s")
-    if (args.cmd in (None, "set", "remove", "run", "drop-ledger")
+    if (args.cmd in (None, "set", "remove", "run", "drop-ledger", "uninstall")
             or (args.cmd == "db" and args.action != "show")) and os.geteuid() != 0:
         bad("run as root (sudo xui-mult …)")
         return 1
@@ -1339,6 +1376,8 @@ def main(argv=None):
             return op_status()
         elif args.cmd == "db":
             return op_db(args.action, args.value)
+        elif args.cmd == "uninstall":
+            op_uninstall(args.purge)
         elif args.cmd == "drop-ledger":
             op_drop_ledger()
         elif args.cmd == "logs":
