@@ -1,15 +1,15 @@
-"""A production-shaped dataset for the scale tests and the benchmark: a big untouched inbound (#1) and two
-multiplied tunnel inbounds (#2, #3) with hundreds of clients each, some on both."""
+"""A production-shaped dataset for the scale tests and the benchmark: many clients across several
+inbounds, all paying one panel multiplier (the usual shared-tunnel setup)."""
 import random
 
 import xui_mult as xm
 
-K = {2: 1.2, 3: 1.5}
+K = 1.2
 
 
 def build(env, per_inbound=600, overlap=100, noise=2000, seed=1):
-    """#2 and #3 each get `per_inbound` clients, `overlap` of them on both (they pay the higher k); #1 gets `noise`
-    clients nobody multiplies. Returns {email: [inbound ids]}."""
+    """#2 and #3 each get `per_inbound` clients, `overlap` of them on both; #1 gets `noise` clients.
+    Every attached client pays the panel multiplier. Returns {email: [inbound ids]}."""
     members = {}
     rows = []
     for i in range(per_inbound):
@@ -28,8 +28,8 @@ def build(env, per_inbound=600, overlap=100, noise=2000, seed=1):
 
 
 def traffic(members, share=1.0, seed=2, step=10):
-    """One Xray report: [(email, up, down)] for `share` of the clients; multiples of `step` so that x1.2 and x1.5
-    land on whole bytes and the expected extra is exact."""
+    """One Xray report: [(email, up, down)] for `share` of the clients; multiples of `step` so that x1.2
+    lands on whole bytes and the expected extra is exact."""
     rng = random.Random(seed)
     return [(e, step * rng.randrange(0, 200_000), step * rng.randrange(0, 2_000_000))
             for e in members if rng.random() < share]
@@ -38,9 +38,8 @@ def traffic(members, share=1.0, seed=2, step=10):
 def expected_extra(members, deltas):
     """{email: (extra up, extra down)} that one tick must credit for these deltas."""
     out = {}
+    k = xm.mult_fp(K) - xm.SCALE
     for email, up, down in deltas:
-        ks = [K[i] for i in members[email] if i in K]
-        if ks:
-            k = xm.mult_fp(max(ks)) - xm.SCALE
+        if email in members:
             out[email] = (up * k // xm.SCALE, down * k // xm.SCALE)
     return out

@@ -74,8 +74,8 @@ class Base(unittest.TestCase):
             r = fn(*a, **kw)
         return r, out.getvalue()
 
-    def set(self, ib, k):
-        self.quiet(xm.op_set, ib, k)
+    def set(self, k):
+        self.quiet(xm.op_set, k)
 
     def status(self):
         with open(xm.STATUS_PATH) as f:
@@ -174,7 +174,7 @@ class PgBase(Base):
 class BillingTests:
     def test_tunnel_client_pays_k(self):
         self.seed("b", [2])
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
         self.panel.add_traffic("b", up=1000, down=5000)
         self.tick()
@@ -182,31 +182,33 @@ class BillingTests:
         self.tick()
         self.assertEqual(self.used("b"), (1200, 6000), "our own credit is never billed again")
 
-    def test_other_inbounds_untouched(self):
+    def test_every_attached_client_pays_the_panel_multiplier(self):
         self.seed("a", [1])
         self.seed("c", [3])
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
         self.panel.add_traffic("a", down=1000)
         self.panel.add_traffic("c", down=1000)
         self.tick()
-        self.assertEqual(self.used("a"), (0, 1000))
-        self.assertEqual(self.used("c"), (0, 1000))
+        self.assertEqual(self.used("a"), (0, 1200))
+        self.assertEqual(self.used("c"), (0, 1200))
 
     def test_membership_comes_from_client_inbounds_not_the_stale_pointer(self):
         self.seed("m", [1, 2])      # client_traffics.inbound_id says 1
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
         self.panel.add_traffic("m", down=1000)
         self.tick()
         self.assertEqual(self.used("m"), (0, 1200))
         _, out = self.quiet(xm.op_list)
-        self.assertIn("inbound #2: 1 client(s) are also on a lower-multiplier inbound", out)
+        self.assertIn("[1.20x]", out)
+        self.assertIn("one traffic counter per client", out)
 
-    def test_highest_multiplier_wins(self):
+    def test_changing_panel_multiplier_replaces_the_previous_one(self):
         self.seed("d", [2, 3])
-        self.set(2, 1.2)
-        self.set(3, 1.5)
+        self.set(1.2)
+        self.set(1.5)
+        self.assertEqual(xm.load_config()["multiplier"], 1.5)
         self.tick()
         self.panel.add_traffic("d", down=1000)
         self.tick()
@@ -214,7 +216,7 @@ class BillingTests:
 
     def test_new_clients_are_picked_up_and_history_is_never_billed(self):
         self.seed("old", [2], down=10_000)        # used before the multiplier was set
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
         self.assertEqual(self.used("old"), (0, 10_000))
         self.seed("new", [2])                      # created later in the panel
@@ -227,17 +229,17 @@ class BillingTests:
 
     def test_fractions_carry_over(self):
         self.seed("b", [2])
-        self.set(2, 1.234)
+        self.set(1.234)
         db = xm.db_connect(self.db)
-        xm.bill(db, {2: 1.234})
+        xm.bill(db, 1.234)
         for _ in range(300):
             self.panel.add_traffic("b", down=3)                  # 3 x 0.234 = 0.702 extra per tick
-            xm.bill(db, {2: 1.234})
+            xm.bill(db, 1.234)
         self.assertEqual(self.used("b"), (0, 900 + 900 * 234 // 1000))
 
     def test_panel_reset_is_followed(self):
         self.seed("b", [2])
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
         self.panel.add_traffic("b", down=1000)
         self.tick()
@@ -255,7 +257,7 @@ class BillingTests:
         billed again as new traffic: 0.2 x 25 GB = 5 GB for a 200-byte dip, on a client using nothing."""
         gb = 1 << 30
         self.seed("b", [2], down=25 * gb)                        # used before the multiplier was set
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
         self.panel.add_traffic("b", down=1000)
         seen = self.used("b")                                    # a bot reads the counter...
@@ -270,34 +272,35 @@ class BillingTests:
 
     def test_changing_the_multiplier_applies_to_new_traffic(self):
         self.seed("b", [2])
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
         self.panel.add_traffic("b", down=1000)
         self.tick()
-        self.set(2, 1.5)
+        self.set(1.5)
         self.panel.add_traffic("b", down=1000)
         self.tick()
         self.assertEqual(self.used("b"), (0, 1200 + 1500))
 
     def test_remove_then_set_again_never_bills_the_gap(self):
         self.seed("b", [2])
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
-        self.quiet(xm.op_remove, 2)                              # no tick in between: works with the daemon down
+        self.quiet(xm.op_remove)                              # no tick in between: works with the daemon down
         self.panel.add_traffic("b", down=5000)
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
         self.panel.add_traffic("b", down=1000)
         self.tick()
         self.assertEqual(self.used("b"), (0, 5000 + 1200))
 
-    def test_detach_and_reattach_never_bills_the_gap(self):
+    def test_detach_from_all_inbounds_then_reattach_never_bills_the_gap(self):
         self.seed("b", [1, 2])
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
+        self.panel.detach("b", 1)
         self.panel.detach("b", 2)
         self.tick()
-        self.panel.add_traffic("b", down=5000)                   # direct only now: x1
+        self.panel.add_traffic("b", down=5000)                   # no inbound attachment: not tracked
         self.panel.attach("b", 2)
         self.tick()
         self.panel.add_traffic("b", down=1000)
@@ -306,7 +309,7 @@ class BillingTests:
 
     def test_deleted_client_is_forgotten(self):
         self.seed("b", [2])
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
         self.panel.delete_client("b")
         self.tick()
@@ -314,7 +317,7 @@ class BillingTests:
 
     def test_panel_enforces_the_quota_on_multiplied_usage(self):
         self.seed("b", [2], total=10_000)
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
         self.panel.add_traffic("b", down=9000)                   # x1.2 = 10800 >= 10000
         self.assertEqual(self.panel.disable_invalid(), [])
@@ -323,7 +326,7 @@ class BillingTests:
 
     def test_dry_run_writes_nothing(self):
         self.seed("b", [2])
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
         self.panel.add_traffic("b", down=1000)
         with self.assertLogs("xui-mult", "INFO") as logs:
@@ -333,7 +336,7 @@ class BillingTests:
 
     def test_ledger_totals_accumulate(self):
         self.seed("b", [2])
-        self.set(2, 1.5)
+        self.set(1.5)
         self.tick()
         for _ in range(3):
             self.panel.add_traffic("b", up=100, down=300)
@@ -344,10 +347,8 @@ class BillingTests:
 
 
 class SharedClientTests:
-    """Several inbounds with the same clients (and the same multiplier): the client is billed ONCE, and every one
-    of those inbounds is credited its share. (Regression: the lowest inbound id used to take everything, so
-    `xui-mult list` and the logs showed +0 B on all the others.)"""
-    N_IB, N_CLIENTS = 4, 250
+    """Many clients shared across several inbounds still pay the panel multiplier once."""
+    N_CLIENTS = 250
     IDS = (2, 3, 4, 5)
 
     def setUp(self):
@@ -356,33 +357,18 @@ class SharedClientTests:
         self.emails = [f"s{i}" for i in range(self.N_CLIENTS)]
         self.penv.seed_many([(e, list(self.IDS), 0, 0) for e in self.emails])
 
-    def configure(self, k, ids=IDS):
-        for i in ids:
-            self.set(i, k)
-
-    def shares(self, ids=IDS):
-        with xm.db_connect(self.db) as db:
-            got = xm.extra_by_inbound(db, {i: xm.load_config()["inbounds"][i] for i in ids})
-        return [got.get(i, 0) for i in ids]
-
-    def list_rows(self):
-        _, out = self.quiet(xm.op_list)
-        return {i: next(line for line in out.splitlines() if re.match(rf"^\W*{i}\W", line)) for i in self.IDS}, out
-
     def test_client_is_billed_once_not_once_per_inbound(self):
-        self.configure(1.2)
+        self.set(1.2)
         self.tick()
         raw = {e: (5 * (i + 1), 10 * (i + 3)) for i, e in enumerate(self.emails)}
         self.penv.add_traffic_batch([(e, u, d) for e, (u, d) in raw.items()])
         self.tick()
         self.tick()                                                       # a repeat tick must not bill again
         for e, (u, d) in raw.items():
-            self.assertEqual(self.used(e), (u + u // 5, d + d // 5), e)   # x1.2 exactly, never x1.2 per inbound
+            self.assertEqual(self.used(e), (u + u // 5, d + d // 5), e)
 
     def test_idle_clients_stay_put_for_ten_ticks(self):
-        """Our own credit is never read back as traffic: the ledger's high-water mark includes it, so a tick with no
-        new traffic bills nothing, for a client on 4 multiplied inbounds too."""
-        self.configure(1.2)
+        self.set(1.2)
         self.tick()
         self.penv.add_traffic_batch([(e, 100, 1000) for e in self.emails])
         self.tick()
@@ -393,161 +379,93 @@ class SharedClientTests:
         self.assertEqual({e: self.used(e) for e in self.emails}, billed)
         self.assertEqual(self.ledger_extra(), self.N_CLIENTS * 220)
 
-    def test_every_inbound_is_credited_with_its_share(self):
-        self.configure(1.2)
-        self.tick()
-        self.penv.add_traffic_batch([(e, 5 * (i + 1), 10 * (i + 3)) for i, e in enumerate(self.emails)])
-        self.tick()
-        total = self.ledger_extra()
-        got = self.shares()
-        self.assertGreater(total, 0)
-        self.assertEqual(sum(got), total, "the shares add up to exactly what the clients were billed")
-        self.assertTrue(all(g > 0 for g in got), got)
-        mean = total / self.N_IB
-        self.assertTrue(all(abs(g - mean) <= 0.05 * mean for g in got), f"unbalanced shares {got}")
-
-    def test_list_shows_no_inbound_starved_at_zero(self):
-        self.configure(1.2)
-        self.tick()
-        self.penv.add_traffic_batch([(e, 0, 100_000) for e in self.emails])
-        self.tick()
-        rows, out = self.list_rows()
-        for i, row in rows.items():
-            self.assertIn("[1.20x]", row)
-            self.assertNotIn("+0 B", row, f"inbound #{i} starved: {row}")
-            self.assertIn(f"{self.N_CLIENTS}/{self.N_CLIENTS}", row)
-        extras = {row.split("+", 1)[1].split("│")[0].strip() for row in rows.values()}
-        self.assertLessEqual(len(extras), 2, f"shares should be (nearly) equal: {extras}")
-        self.assertIn(f"+{xm.human(self.ledger_extra() // self.N_IB)}", out)
-
-    def test_the_tick_log_reports_every_inbound(self):
-        self.configure(1.2)
+    def test_the_tick_log_reports_the_panel_total(self):
+        self.set(1.2)
         self.tick()
         self.penv.add_traffic_batch([(e, 0, 100_000) for e in self.emails])
         with self.assertLogs("xui-mult", "INFO") as logs:
             self.tick()
         lines = [l for l in logs.output if " client(s) used " in l]
-        self.assertEqual(sorted(int(l.split("#")[1].split()[0]) for l in lines), list(self.IDS))
-        for l in lines:
-            self.assertIn(f"{self.N_CLIENTS} client(s) used", l)
-            self.assertNotIn("+0 B", l)
-        self.assertEqual(self.status()["extra_since_start"], self.ledger_extra(), "no byte logged twice")
+        self.assertEqual(len(lines), 1)
+        self.assertIn(f"panel 1.20x: {self.N_CLIENTS} client(s) used", lines[0])
+        self.assertEqual(self.status()["extra_since_start"], self.ledger_extra())
         self.assertEqual(self.status()["raw_since_start"], 100_000 * self.N_CLIENTS)
+        self.assertEqual(self.status()["multiplier"], 1.2)
 
-    def test_fractional_bytes_stay_balanced_and_carry_over(self):
-        """3 bytes at x1.234 is 0.702 extra: fractions are carried per client, and what is attributed to the inbounds
-        is the exact running total, never a rounded-per-tick approximation."""
-        self.configure(1.234)
+    def test_fractional_bytes_carry_over_exactly(self):
+        self.set(1.234)
         db = xm.db_connect(self.db)
-        cfg = {i: 1.234 for i in self.IDS}
-        xm.bill(db, cfg)
+        xm.bill(db, 1.234)
         ticks = 100
         for _ in range(ticks):
             self.penv.add_traffic_batch([(e, 0, 3) for e in self.emails])
-            xm.bill(db, cfg)
+            xm.bill(db, 1.234)
         raw = 3 * ticks
-        want = raw * 234 // 1000                                          # 70 bytes: floor(300 x 0.234)
+        want = raw * 234 // 1000
         for e in self.emails:
             self.assertEqual(self.used(e), (0, raw + want), e)
         self.assertEqual(self.ledger_extra(), want * self.N_CLIENTS)
-        got = self.shares()
-        self.assertEqual(sum(got), want * self.N_CLIENTS)
-        self.assertLessEqual(max(got) - min(got), 0.1 * min(got), got)
 
     def test_per_tick_amounts_add_up_across_ticks(self):
-        """What the log attributes tick after tick sums to the same totals the list shows."""
-        self.configure(1.234)
+        self.set(1.234)
         db = xm.db_connect(self.db)
-        cfg = {i: 1.234 for i in self.IDS}
-        xm.bill(db, cfg)
-        raw, extra = dict.fromkeys(self.IDS, 0), dict.fromkeys(self.IDS, 0)
+        xm.bill(db, 1.234)
+        raw = extra = 0
         for t in range(40):
             self.penv.add_traffic_batch([(e, 1, 2 + t % 3) for e in self.emails])
-            per_ib, _ = xm.bill(db, cfg)
-            for ib, (n, r, x) in per_ib.items():
-                self.assertEqual(n, self.N_CLIENTS)
-                self.assertGreaterEqual(x, 0)
-                raw[ib] += r
-                extra[ib] += x
-        self.assertEqual([extra[i] for i in self.IDS], self.shares())
-        self.assertEqual(sum(raw.values()), sum(1 + 2 + t % 3 for t in range(40)) * self.N_CLIENTS)
+            (n, r, x), _ = xm.bill(db, 1.234)
+            self.assertEqual(n, self.N_CLIENTS)
+            self.assertGreaterEqual(x, 0)
+            raw += r
+            extra += x
+        self.assertEqual(extra, self.ledger_extra())
+        self.assertEqual(raw, sum(1 + 2 + t % 3 for t in range(40)) * self.N_CLIENTS)
 
-    def test_only_the_highest_multiplier_owns_the_client(self):
-        self.set(2, 1.2)
-        self.set(3, 1.5)
-        self.set(4, 1.5)
+    def test_detached_clients_are_not_billed_while_others_are(self):
+        """Half the clients leave every inbound; only the remaining half keep paying k."""
+        self.set(1.2)
         self.tick()
-        self.penv.add_traffic_batch([(e, 0, 1000) for e in self.emails])
-        self.tick()
-        for e in self.emails[:3]:
-            self.assertEqual(self.used(e), (0, 1500), "billed once, at the highest multiplier")
-        got = dict(zip((2, 3, 4), self.shares((2, 3, 4))))
-        self.assertEqual(got[2], 0, "the lower multiplier is not credited")
-        self.assertEqual(got[3] + got[4], 500 * self.N_CLIENTS)
-        self.assertLessEqual(abs(got[3] - got[4]), 1 + self.N_CLIENTS // 10)
-        _, out = self.quiet(xm.op_list)
-        self.assertIn("inbound #3: 250 client(s) are also on a lower-multiplier inbound", out)
-        self.assertIn("inbound #4: 250 client(s) are also on a lower-multiplier inbound", out)
-
-    def test_leaving_one_inbound_shifts_the_shares_without_losing_a_byte(self):
-        self.configure(1.2)
-        self.tick()
-        self.penv.add_traffic_batch([(e, 0, 1000) for e in self.emails])
-        self.tick()
-        total = self.ledger_extra()
-        for e in self.emails:
-            self.panel.detach(e, 5)
-        got = self.shares((2, 3, 4))
-        self.assertEqual(sum(got), total, got)
-        self.tick()
-        self.penv.add_traffic_batch([(e, 0, 1000) for e in self.emails])
-        self.tick()
-        self.assertEqual(sum(self.shares((2, 3, 4))), self.ledger_extra())
-        self.assertEqual(self.used(self.emails[0]), (0, 2400))
-
-    def test_partly_overlapping_inbounds(self):
-        """Half the clients on #2 only, half on #2 and #3: #2 owns its own, and shares the common ones with #3."""
-        self.q("DELETE FROM client_inbounds WHERE inbound_id IN (3, 4, 5)")
         for e in self.emails[:125]:
-            self.panel.attach(e, 3)
-        self.configure(1.2, (2, 3))
+            for ib in self.IDS:
+                self.panel.detach(e, ib)
         self.tick()
         self.penv.add_traffic_batch([(e, 0, 1000) for e in self.emails])
         self.tick()
-        two, three = self.shares((2, 3))
-        self.assertEqual(two + three, 200 * self.N_CLIENTS)
-        # 125 clients only on #2 (200 extra bytes each), 125 on both (100 each side)
-        self.assertEqual((two, three), (200 * 125 + 100 * 125, 100 * 125))
+        for e in self.emails[:125]:
+            self.assertEqual(self.used(e), (0, 1000), e)
+        for e in self.emails[125:]:
+            self.assertEqual(self.used(e), (0, 1200), e)
+        self.assertEqual(self.ledger_extra(), 200 * 125)
 
 
 class RobustnessTests:
     def test_idle_ticks_write_nothing(self):
         self.seed("b", [2])
         db = xm.db_connect(self.db)
-        xm.bill(db, {2: 1.2})
+        xm.bill(db, 1.2)
         marker = self.write_marker(db)
         for _ in range(200):
-            self.assertEqual(xm.bill(db, {2: 1.2}), ({}, []))
+            self.assertEqual(xm.bill(db, 1.2), ((0, 0, 0), []))
         self.assertEqual(self.write_marker(db), marker)
 
     def test_interrupted_tick_is_atomic(self):
         self.seed("b", [2])
         db = xm.db_connect(self.db)
-        xm.bill(db, {2: 1.2})
+        xm.bill(db, 1.2)
         self.panel.add_traffic("b", up=700, down=1000)
         self.break_ledger()
         with self.assertRaises(xm.DB_ERRORS):
-            xm.bill(db, {2: 1.2})
+            xm.bill(db, 1.2)
         self.assertEqual(self.used("b"), (700, 1000), "credit rolled back with the ledger")
         self.fix_ledger()
-        xm.bill(db, {2: 1.2})
-        xm.bill(db, {2: 1.2})
+        xm.bill(db, 1.2)
+        xm.bill(db, 1.2)
         self.assertEqual(self.used("b"), (840, 1200), "billed exactly once")
 
     def test_process_killed_mid_transaction(self):
         self.seed("b", [2])
         db = xm.db_connect(self.db)
-        xm.bill(db, {2: 1.2})
+        xm.bill(db, 1.2)
         self.panel.add_traffic("b", down=5000)
         script = textwrap.dedent(f"""
             import os, sys
@@ -559,24 +477,24 @@ class RobustnessTests:
                 real(rows)
                 os._exit(9)            # credit and ledger written, no COMMIT, no ROLLBACK, no cleanup
             db.ledger_update = dying
-            xm.bill(db, {{2: 1.2}})
+            xm.bill(db, 1.2)
         """)
         r = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 9, r.stderr)
         self.assertEqual(self.used("b"), (0, 5000), "uncommitted credit vanished")
-        xm.bill(db, {2: 1.2})
+        xm.bill(db, 1.2)
         self.assertEqual(self.used("b"), (0, 6000))
 
     def test_int64_overflow_saturates(self):
         self.seed("b", [2])
         db = xm.db_connect(self.db)
-        xm.bill(db, {2: 10})
+        xm.bill(db, 10)
         self.panel.add_traffic("b", down=xm.TRAFFIC_MAX - 10)
-        per_ib, _ = xm.bill(db, {2: 10}, max_mbps=0)              # 9e18 bytes in a second: only with no rate limit
+        (n, raw, extra), _ = xm.bill(db, 10, max_mbps=0)     # 9e18 bytes in a second: only with no rate limit
         self.assertEqual(self.used("b")[1], xm.TRAFFIC_MAX)
-        self.assertEqual(per_ib[2][1], xm.TRAFFIC_MAX - 10)
+        self.assertEqual((n, raw), (1, xm.TRAFFIC_MAX - 10))
         self.panel.add_traffic("b", down=10 ** 15)                # already at the cap: stays there, nothing breaks
-        xm.bill(db, {2: 10}, max_mbps=0)
+        xm.bill(db, 10, max_mbps=0)
         self.assertLessEqual(self.used("b")[1], 2 ** 63 - 1)
 
     def test_read_only_connection_creates_nothing_and_writes_nothing(self):
@@ -597,9 +515,9 @@ class RobustnessTests:
             fresh = [f"u{i}" for i in range(seeded, n)]
             self.penv.seed_many([(e, [2], 0, 0) for e in fresh])
             seeded = n
-            xm.bill(db, {2: 1.2})                                 # baseline for the new clients
+            xm.bill(db, 1.2)                                 # baseline for the new clients
             self.penv.add_traffic_batch([(f"u{i}", 100, 200) for i in range(n)])
-            xm.bill(db, {2: 1.2})
+            xm.bill(db, 1.2)
             counts.append(db.last["statements"])
             self.assertEqual(db.last["clients"], n)
         self.assertEqual(counts[0], counts[1], counts)
@@ -615,39 +533,44 @@ class CliTests:
     def test_set_list_remove(self):
         self.seed("a", [1])
         self.seed("b", [2], enable=False)
-        rc, out = self.main("set", "2", "1.2")
+        rc, out = self.main("set", "1.2")
         self.assertEqual(rc, 0)
-        self.assertIn("Germany Tunnel: 1.20x", out)
-        self.assertEqual(xm.load_config()["inbounds"], {2: 1.2})
+        self.assertIn("Panel multiplier", out)
+        self.assertIn("1.20x", out)
+        self.assertEqual(xm.load_config()["multiplier"], 1.2)
         rc, out = self.main("list")
-        row = next(line for line in out.splitlines() if "Germany Tunnel" in line)
-        self.assertIn("0/1", row)
-        self.assertIn("[1.20x]", row)
-        rc, out = self.main("remove", "2")
-        self.assertEqual((rc, xm.load_config()["inbounds"]), (0, {}))
+        self.assertIn("[1.20x]", out)
+        self.assertIn("1/2", out)   # one active of two attached clients
+        rc, out = self.main("remove")
+        self.assertEqual((rc, xm.load_config()["multiplier"]), (0, None))
 
     def test_bad_input_is_refused(self):
-        self.assertEqual(self.main("set", "99", "1.2")[0], 1)
-        self.assertEqual(self.main("remove", "3")[0], 1)
+        self.assertEqual(self.main("remove")[0], 1)
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
-            self.main("set", "2", "0.9")
-        self.assertEqual(xm.load_config()["inbounds"], {})
+            self.main("set", "0.9")
+        self.assertEqual(xm.load_config()["multiplier"], None)
 
-    def test_status_reports_a_deleted_inbound(self):
-        self.main("set", "3", "1.5")
-        self.q("DELETE FROM inbounds WHERE id=3")
-        rc, out = self.main("status")
-        self.assertEqual(rc, 1)
-        self.assertIn("Inbound #3 [1.50x] no longer exists", out)
+    def test_legacy_inbounds_config_migrates_to_panel_multiplier(self):
+        with open(xm.CONF_PATH, "w") as f:
+            json.dump({"db": self.db, "interval": 7, "max_mbps": 1000, "inbounds": {"2": 1.2, "3": 1.5}}, f)
+        cfg = xm.load_config()
+        self.assertEqual(cfg["multiplier"], 1.5)
+        self.assertNotIn("inbounds", cfg)
+        with xm.config_txn() as c:
+            pass
+        with open(xm.CONF_PATH) as f:
+            saved = json.load(f)
+        self.assertEqual(saved["multiplier"], 1.5)
+        self.assertNotIn("inbounds", saved)
 
     def test_menu(self):
         self.seed("b", [2])
-        answers = iter(["1", "2", "1.3", "", "3", "2", "", "0"])
+        answers = iter(["1", "1.3", "", "3", "y", "", "0"])
         with mock.patch("builtins.input", lambda *_: next(answers)):
             rc, out = self.quiet(xm.menu)
         self.assertEqual(rc, 0)
         self.assertIn("1.30x", out)
-        self.assertIn("Inbound #2 is back to 1.00x", out)
+        self.assertIn("Panel is back to 1.00x", out)
 
     def test_db_command_shows_the_database_and_pins_it(self):
         rc, out = self.main("db")
@@ -664,7 +587,7 @@ class CliTests:
         self.assertEqual(xm.load_config()["db"], self.db, "an unusable database is never pinned")
 
     def test_status_names_the_database(self):
-        self.main("set", "2", "1.2")
+        self.main("set", "1.2")
         rc, out = self.main("status")
         self.assertIn("Database " + {"sqlite": "SQLite", "postgres": "PostgreSQL"}[self.kind], out)
         self.assertNotIn("secret", out, "the DSN password never reaches the screen")
@@ -710,7 +633,7 @@ class TestSQLite(Base):
         self.seed("a", [1])
         self.seed("b", [2])
         db = xm.db_connect(self.db)
-        xm.bill(db, {2: 1.2})
+        xm.bill(db, 1.2)
         raw, stop = {"a": 0, "b": 0}, [False]
 
         def writer():
@@ -732,20 +655,20 @@ class TestSQLite(Base):
         [t.start() for t in ths]
         ticks, t0 = 0, time.time()
         while time.time() - t0 < 3:
-            xm.bill(db, {2: 1.2})
+            xm.bill(db, 1.2)
             ticks += 1
             time.sleep(0.003)
         stop[0] = True
         [t.join() for t in ths]
-        xm.bill(db, {2: 1.2})
+        xm.bill(db, 1.2)
         self.assertGreater(ticks, 100)
-        self.assertEqual(self.used("a")[1], raw["a"])
+        self.assertEqual(self.used("a")[1], raw["a"] + raw["a"] * 200 // 1000)
         self.assertEqual(self.used("b")[1], raw["b"] + raw["b"] * 200 // 1000)
 
     def test_unreadable_counters_skip_only_that_client(self):
         for e in ("bad", "neg", "ok"):
             self.seed(e, [2])
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
         self.q("UPDATE client_traffics SET down='garbage' WHERE email='bad'")
         self.q("UPDATE client_traffics SET up=-500 WHERE email='neg'")
@@ -757,7 +680,7 @@ class TestSQLite(Base):
 
     def test_locked_database_skips_the_tick_then_bills_once(self):
         self.seed("b", [2])
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
         self.panel.add_traffic("b", down=1000)
         xm.BUSY_TIMEOUT_MS = 300
@@ -778,7 +701,7 @@ class TestSQLite(Base):
 
     def test_database_replaced_reconnects(self):
         self.seed("b", [2])
-        self.set(2, 1.2)
+        self.set(1.2)
 
         def script(wait):
             wait(2)
@@ -832,7 +755,7 @@ class TestPostgres(PgBase):
     def test_counters_far_beyond_the_cap_do_not_overflow_bigint(self):
         """PostgreSQL raises on bigint overflow (SQLite quietly turns it into REAL): the credit is clamped first."""
         self.seed("b", [2], up=2 ** 63 - 5, down=xm.TRAFFIC_MAX - 5)
-        self.set(2, 10)
+        self.set(10)
         self.tick()
         self.panel.add_traffic("b", up=1, down=3)
         self.tick()
@@ -843,7 +766,7 @@ class TestPostgres(PgBase):
 
     def test_negative_counters_count_as_zero(self):
         self.seed("neg", [2])
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
         self.q("UPDATE client_traffics SET up = -500 WHERE email='neg'")
         self.tick()
@@ -852,7 +775,7 @@ class TestPostgres(PgBase):
     def test_a_row_the_panel_holds_is_skipped_not_waited_for(self):
         for e in ("held", "free"):
             self.seed(e, [2])
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
         for e in ("held", "free"):
             self.panel.add_traffic(e, down=1000)
@@ -876,7 +799,7 @@ class TestPostgres(PgBase):
         names = [f"c{i}" for i in range(120)]
         self.penv.seed_many([(n, [2], 0, 0) for n in names])
         db = xm.db_connect(self.db)
-        xm.bill(db, {2: 1.2})
+        xm.bill(db, 1.2)
         raw, errors, stop = {n: 0 for n in names}, [], [False]
         serial = threading.Lock()      # the panel funnels its traffic writes through one serial writer
 
@@ -896,14 +819,14 @@ class TestPostgres(PgBase):
         [t.start() for t in ths]
         t0, ticks = time.time(), 0
         while time.time() - t0 < 4:
-            xm.bill(db, {2: 1.2})
+            xm.bill(db, 1.2)
             ticks += 1
             time.sleep(0.005)
         stop[0] = True
         [t.join() for t in ths]
         self.assertEqual(errors, [], "the panel was a deadlock victim")
         for _ in range(3):
-            xm.bill(db, {2: 1.2})
+            xm.bill(db, 1.2)
         self.assertGreater(ticks, 20)
         for n in names:
             self.assertEqual(self.used(n)[1], raw[n] + raw[n] * 200 // 1000, n)
@@ -912,13 +835,13 @@ class TestPostgres(PgBase):
         """The daemon and a CLI `remove` (or a second daemon by mistake) must serialise on the advisory lock."""
         names = [f"c{i}" for i in range(80)]
         self.penv.seed_many([(n, [2], 0, 0) for n in names])
-        xm.bill(xm.db_connect(self.db), {2: 1.2})
+        xm.bill(xm.db_connect(self.db), 1.2)
         raw, stop = {n: 0 for n in names}, [False]
 
         def biller():
             db = xm.db_connect(self.db)
             while not stop[0]:
-                xm.bill(db, {2: 1.2})
+                xm.bill(db, 1.2)
             db.close()
 
         ths = [threading.Thread(target=biller) for _ in range(3)]
@@ -931,13 +854,13 @@ class TestPostgres(PgBase):
             time.sleep(0.02)
         stop[0] = True
         [t.join() for t in ths]
-        xm.bill(xm.db_connect(self.db), {2: 1.2})
+        xm.bill(xm.db_connect(self.db), 1.2)
         for n in names:
             self.assertEqual(self.used(n)[1], raw[n] + raw[n] * 200 // 1000, n)
 
     def test_lock_timeout_is_a_busy_tick_not_a_crash(self):
         self.seed("b", [2])
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
         self.panel.add_traffic("b", down=1000)
         holder = self.penv.raw()
@@ -975,7 +898,7 @@ class TestPostgres(PgBase):
 
     def test_daemon_reconnects_after_the_connection_is_killed(self):
         self.seed("b", [2])
-        self.set(2, 1.2)
+        self.set(1.2)
 
         def script(wait):
             wait(2)
@@ -989,7 +912,7 @@ class TestPostgres(PgBase):
 
     def test_daemon_survives_a_postgresql_restart(self):
         self.seed("b", [2])
-        self.set(2, 1.2)
+        self.set(1.2)
 
         def script(wait):
             wait(2)
@@ -1012,7 +935,7 @@ class TestPostgres(PgBase):
         with open(envfile, "w") as f:
             f.write(f"XUI_DB_FOLDER={self.tmp}/lite\n")
         with open(xm.CONF_PATH, "w") as f:
-            json.dump(dict(xm.DEFAULT_CONFIG, db="auto", inbounds={"2": 1.2}), f)
+            json.dump(dict(xm.DEFAULT_CONFIG, db="auto", multiplier=1.2), f)
 
         def script(wait):
             wait(2)
@@ -1030,35 +953,6 @@ class TestPostgres(PgBase):
 
 
 # =================================================================================== choosing the database
-
-class TestSplitShare(unittest.TestCase):
-    def test_shares_always_add_up_exactly(self):
-        for n in range(1, 9):
-            ties = tuple(range(10, 10 + n))
-            for total in list(range(0, 200)) + [10 ** 6 + 3, 2 ** 40 + 7, xm.TRAFFIC_MAX]:
-                got = xm.split_share(total, ties, "someone@example")
-                self.assertEqual(sum(got.values()), total, (n, total))
-                self.assertLessEqual(max(got.values()) - min(got.values()), 1)
-
-    def test_a_share_never_shrinks_as_the_total_grows(self):
-        ties = (2, 3, 4, 5)
-        prev = xm.split_share(0, ties, "x")
-        for total in range(1, 400):
-            cur = xm.split_share(total, ties, "x")
-            self.assertTrue(all(cur[i] >= prev[i] for i in ties), total)
-            prev = cur
-
-    def test_remainder_bytes_rotate_between_clients(self):
-        ties, got = (2, 3, 4, 5), dict.fromkeys((2, 3, 4, 5), 0)
-        for i in range(2000):
-            for ib, v in xm.split_share(1, ties, f"client{i}").items():   # one byte each: who gets it?
-                got[ib] += v
-        self.assertEqual(sum(got.values()), 2000)
-        self.assertTrue(all(400 <= v <= 600 for v in got.values()), got)
-
-    def test_single_owner_gets_everything(self):
-        self.assertEqual(xm.split_share(12345, (7,), "a"), {7: 12345})
-
 
 class TestTarget(unittest.TestCase):
     def setUp(self):
@@ -1157,24 +1051,24 @@ class TestTerminalUi(Base):
             self.assertLessEqual(w, 60)
             self.assertEqual(len(self.boxed_widths(xm.card("t", ["x" * 200, xm.SEP]))), 1)
 
-    def test_list_badges(self):
-        self.q("UPDATE inbounds SET enable=?, remark=? WHERE id=3", (False, "🇹🇷 Tunnel 2"))
-        self.set(2, 1.2)
+    def test_list_shows_panel_multiplier(self):
+        self.seed("a", [1])
+        self.seed("b", [2])
+        self.set(1.2)
         _, out = self.quiet(xm.op_list)
         self.assertEqual(len(self.boxed_widths(out)), 1)
-        self.assertIn("[DISABLED] 🇹🇷 Tunnel 2", out)
         self.assertIn("[1.20x]", out)
-        self.assertIn("1.00x", out)
+        self.assertIn("2/2", out)
+        self.assertIn("one traffic counter per client", out)
 
     def test_menu_rejects_bad_input_and_asks_again(self):
-        answers = iter(["1", "99", "2", "0.5", "1.25", "", "0"])
+        answers = iter(["1", "0.5", "1.25", "", "0"])
         with mock.patch("builtins.input", lambda *_: next(answers)):
             rc, out = self.quiet(xm.menu)
         self.assertEqual(rc, 0)
-        self.assertIn("no inbound #99", out)
         self.assertIn("multiplier must be above 1.0", out)
-        self.assertEqual(xm.load_config()["inbounds"], {2: 1.25})
-        self.assertEqual(len(self.boxed_widths(out)), 2, "dashboard card + inbound table")
+        self.assertEqual(xm.load_config()["multiplier"], 1.25)
+        self.assertEqual(len(self.boxed_widths(out)), 2, "dashboard card + panel table")
 
 
 if __name__ == "__main__":

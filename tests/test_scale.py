@@ -1,4 +1,4 @@
-"""Scale: 500+ clients per multiplied inbound, on SQLite and on PostgreSQL.
+"""Scale: 500+ clients per inbound, on SQLite and on PostgreSQL.
 
 Proves what matters for a busy panel: every client is billed to the byte, a tick is a fixed handful of
 statements however many clients there are, an idle tick takes no lock and writes nothing, and time and memory
@@ -19,13 +19,13 @@ BUSY_LIMIT_S, IDLE_LIMIT_S, PEAK_LIMIT_MIB = 2.0, 0.5, 40
 
 
 class ScaleTests:
-    PER, OVERLAP, NOISE = 600, 100, 2000          # 1100 distinct multiplied clients, 3000 in the panel
+    PER, OVERLAP, NOISE = 600, 100, 2000          # 3100 distinct clients in the panel, all multiplied
 
     def setUp(self):
         super().setUp()
         self.members = sd.build(self.penv, self.PER, self.OVERLAP, self.NOISE)
-        self.billed = {e for e, ids in self.members.items() if set(ids) & set(sd.K)}
-        self.cfg = dict(sd.K)
+        self.billed = set(self.members)
+        self.cfg = sd.K
         self.db_ = xm.db_connect(self.db)
         xm.bill(self.db_, self.cfg)                                    # baseline: history is never billed
         self.assertEqual(self.db_.last["clients"], len(self.billed))
@@ -46,15 +46,16 @@ class ScaleTests:
         self.penv.add_traffic_batch(deltas)
         after_panel = self.counters()
         t0 = time.perf_counter()
-        per_ib, skipped = xm.bill(self.db_, self.cfg)
+        (n, raw, extra), skipped = xm.bill(self.db_, self.cfg)
         busy = time.perf_counter() - t0
-        extra = sd.expected_extra(self.members, deltas)
+        expect = sd.expected_extra(self.members, deltas)
         after = self.counters()
         wrong = [e for e in self.members
-                 if after[e] != (after_panel[e][0] + extra.get(e, (0, 0))[0], after_panel[e][1] + extra.get(e, (0, 0))[1])]
+                 if after[e] != (after_panel[e][0] + expect.get(e, (0, 0))[0],
+                                 after_panel[e][1] + expect.get(e, (0, 0))[1])]
         self.assertEqual((skipped, wrong), ([], []))
-        # the overlapping clients pay the higher multiplier, so they are billed (and counted) on inbound #3
-        self.assertEqual((per_ib[2][0], per_ib[3][0]), (self.PER - self.OVERLAP, self.PER))
+        self.assertEqual(n, len(deltas))
+        self.assertEqual(extra, sum(a + b for a, b in expect.values()))
         self.report("busy tick", clients=len(self.billed), ms=round(busy * 1000), statements=self.db_.last["statements"])
         self.assertLess(busy, BUSY_LIMIT_S)
         self.assertLessEqual(self.db_.last["statements"], 14, "a tick must stay a fixed handful of statements")
@@ -64,7 +65,7 @@ class ScaleTests:
         marker, times = self.write_marker(self.db_), []
         for _ in range(15):
             t0 = time.perf_counter()
-            self.assertEqual(xm.bill(self.db_, self.cfg), ({}, []))
+            self.assertEqual(xm.bill(self.db_, self.cfg), ((0, 0, 0), []))
             times.append(time.perf_counter() - t0)
         self.assertEqual(self.write_marker(self.db_), marker, "an idle tick wrote something")
         self.assertEqual(self.db_.last["statements"], 3, "membership, counters, ledger: nothing else, no transaction")
@@ -72,7 +73,7 @@ class ScaleTests:
         self.assertLess(statistics.median(times), IDLE_LIMIT_S)
 
     def test_a_quiet_panel_with_a_few_active_clients(self):
-        """The common case: 1100 multiplied clients, a few dozen with traffic this tick."""
+        """The common case: thousands of multiplied clients, a few dozen with traffic this tick."""
         deltas = sd.traffic(self.members, share=0.03, seed=7)
         self.penv.add_traffic_batch(deltas)
         t0 = time.perf_counter()
@@ -116,14 +117,15 @@ class TestScaleSQLite(ScaleTests, base.Base):
 
 
 class TestScalePostgres(ScaleTests, base.PgBase):
-    def test_lookups_use_the_panels_indexes(self):
+    def test_membership_query_uses_a_hash_join(self):
+        """Panel-wide membership reads every attached client; a hash join over the whole tables is the right plan
+        (an index probe would only win when filtering a few inbound ids, which v3 no longer does)."""
         self.q("ANALYZE")
-        cond, args = self.db_.any_of("ci.inbound_id", [2, 3])
         plan = "\n".join(r[0] for r in self.db_.rows(
-            "EXPLAIN SELECT t.email, t.up, t.down FROM client_traffics t WHERE t.email IN (SELECT c.email FROM clients c "
-            f"JOIN client_inbounds ci ON ci.client_id = c.id WHERE {cond})", args))
-        self.assertIn("Index", plan, plan)
-        self.assertNotIn("Seq Scan on client_inbounds", plan, plan)
+            "EXPLAIN SELECT t.email, t.up, t.down FROM client_traffics t WHERE t.email IN ("
+            "SELECT c.email FROM clients c JOIN client_inbounds ci ON ci.client_id = c.id)"))
+        self.assertIn("Hash", plan, plan)
+        self.assertNotIn("Nested Loop", plan, plan)
 
 
 if __name__ == "__main__":

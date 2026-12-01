@@ -64,7 +64,7 @@ step "unit tests (mock of the v3.8.5 panel; every behaviour on SQLite and on Pos
 step "edge cases & stress (rewritten counters, resets, idle drift, topologies, concurrency, kills, boundaries)"
 "$PYT" -W ignore::ResourceWarning -m unittest discover -s tests -p 'test_edge_cases.py'
 
-step "scale tests (1100 multiplied clients of 3000: exactness, statements per tick, idle cost, memory)"
+step "scale tests (3100 panel clients: exactness, statements per tick, idle cost, memory)"
 "$PYT" -W ignore::ResourceWarning -m unittest discover -s tests -p 'test_scale.py'
 
 step "build dist/install.sh"

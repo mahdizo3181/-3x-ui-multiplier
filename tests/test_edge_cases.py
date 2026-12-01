@@ -52,7 +52,7 @@ class EdgeCases:
                  "to-1-byte": lambda u, d: (0, 1)}
         for e in drops:
             self.seed(e, [2], up=2 * GB, down=30 * GB)
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
         self.penv.add_traffic_batch([(e, 500, 1000) for e in drops])
         self.tick()
@@ -80,8 +80,8 @@ class EdgeCases:
         """The panel's "reset all clients' traffic": every counter back to 0, then no spike on any later tick."""
         emails = [f"r{i}" for i in range(120)]
         self.penv.seed_many([(e, [2, 3], 5 * GB, 50 * GB) for e in emails])
-        self.set(2, 1.2)
-        self.set(3, 1.2)
+        self.set(1.2)
+        self.set(1.2)
         self.tick()
         self.penv.add_traffic_batch([(e, 1000, 5000) for e in emails])
         self.tick()
@@ -99,7 +99,7 @@ class EdgeCases:
     def test_traffic_between_a_reset_and_the_next_tick_is_billed_x1(self):
         """The price of never billing a drop: what is used between a reset and our next tick (seconds) costs x1."""
         self.seed("b", [2], down=10 * GB)
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
         self.panel.reset_traffic("b")
         self.panel.add_traffic("b", down=1000)
@@ -113,7 +113,7 @@ class EdgeCases:
         """The admin raises a client's usage by 50 GB (updateTraffic): far faster than any link, so a rewrite, not
         traffic. Followed, not billed, and named in the log."""
         self.seed("b", [2], down=GB)
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
         self.panel.set_traffic("b", 0, 51 * GB)
         with self.assertLogs("xui-mult", "WARNING") as logs:
@@ -130,7 +130,7 @@ class EdgeCases:
     def test_imported_clients_are_never_billed_for_their_usage(self):
         """Clients imported with usage: a row that already holds it (first sight: history), and the way v3.9.0's
         import does it, the row created at 0 and its counters restored after, with a tick landing in between."""
-        self.set(2, 1.2)
+        self.set(1.2)
         self.seed("with-usage", [2], up=3 * GB, down=40 * GB)
         self.seed("restored-later", [2])
         self.tick()
@@ -152,7 +152,7 @@ class EdgeCases:
         """The daemon was down a day while a client moved 1.5 TB: real traffic over a long window (139 Mbit/s), so it
         is billed, exactly, on top of 5 TB of history; and ticks after it carry the fraction on."""
         self.seed("b", [2], up=TB, down=5 * TB)
-        self.set(2, 1.337)
+        self.set(1.337)
         self.tick()
         self.q("UPDATE xui_mult_ledger SET updated_at = updated_at - 86400")       # its last tick: a day ago
         up, down = 200 * GB, 3 * TB // 2
@@ -172,8 +172,8 @@ class EdgeCases:
         counter and every ledger column exactly as they were."""
         emails = [f"i{i}" for i in range(150)]
         self.penv.seed_many([(e, [2] if i % 2 else [2, 3], i * GB, 3 * i * GB) for i, e in enumerate(emails)])
-        self.set(2, 1.2)
-        self.set(3, 1.5)
+        self.set(1.2)
+        self.set(1.5)
         self.tick()
         self.penv.add_traffic_batch([(e, 7, 13) for e in emails])
         self.tick()
@@ -187,7 +187,7 @@ class EdgeCases:
         pays exactly k on its own traffic, the idle ones never move."""
         emails = [f"m{i}" for i in range(120)]
         self.penv.seed_many([(e, [2], GB, 2 * GB) for e in emails])
-        self.set(2, 1.25)
+        self.set(1.25)
         self.tick()
         rng, raw, idle = random.Random(7), {e: [0, 0] for e in emails}, set(emails[::3])
         for _ in range(30):
@@ -204,34 +204,31 @@ class EdgeCases:
 
     # ------------------------------------------------------------------ topologies
 
-    def test_mixed_multipliers_pay_the_highest_with_exact_fractions(self):
-        """#2 at 1.2, #3 at 1.537, #1 not multiplied: on all three pays 1.537, on #2 + #1 pays 1.2, on #1 alone x1.
-        Over 400 ticks of odd byte counts the extra is floor(raw x (k - 1)), and the ledger says so too."""
-        ks = {2: 1.2, 3: 1.537}
+    def test_panel_multiplier_applies_to_every_topology_with_exact_fractions(self):
+        """Clients on one or many inbounds all pay the same panel k. Over 400 ticks of odd byte counts the extra
+        is floor(raw × (k − 1)), and the ledger says so too."""
+        k = 1.537
         topo = {"abc": [2, 3, 1], "ab": [3, 2], "ac": [1, 2], "c": [1]}
-        pays = {"abc": 1.537, "ab": 1.537, "ac": 1.2, "c": 1.0}
         for e, ibs in topo.items():
             self.seed(e, ibs)
         db = xm.db_connect(self.db)
-        xm.bill(db, ks)
+        xm.bill(db, k)
         rng, raw = random.Random(3), dict.fromkeys(topo, 0)
         for _ in range(400):
             batch = [(e, 0, rng.randrange(1, 1500)) for e in topo]
             self.penv.add_traffic_batch(batch)
             for e, _, d in batch:
                 raw[e] += d
-            xm.bill(db, ks)
+            xm.bill(db, k)
         led = self.ledger_rows()
-        for e, k in pays.items():
+        for e in topo:
             self.assertEqual(self.used(e), (0, raw[e] + x(raw[e], k)), e)
-            if k > 1:
-                self.assertEqual(led[e][4:], (raw[e], x(raw[e], k)), e)
-        self.assertNotIn("c", led)
+            self.assertEqual(led[e][4:], (raw[e], x(raw[e], k)), e)
 
-    def test_multipliers_changed_while_traffic_flows(self):
-        """The real daemon loop, the panel writing traffic non-stop, and the multipliers changed under it: #2 1.2 ->
-        1.5, #3 1.3 added, #2 removed, #3 removed, #2 1.2 again. Every credited byte is in the ledger, no traffic is
-        lost or counted twice, nothing is billed while unmultiplied, and billing restarts from the counters."""
+    def test_multiplier_changed_while_traffic_flows(self):
+        """The real daemon loop, the panel writing traffic non-stop, and the panel multiplier changed under it:
+        1.2 → 1.5 → 1.3 → removed → 1.2 again. Every credited byte is in the ledger, nothing is billed while off,
+        and billing restarts from the counters."""
         emails = [f"f{i}" for i in range(20)]
         self.penv.seed_many([(e, [2, 3], 0, 0) for e in emails])
         raw, lock, stop, errors = dict.fromkeys(emails, 0), threading.Lock(), threading.Event(), []
@@ -257,30 +254,28 @@ class EdgeCases:
                 return {e: (got[e][1] - raw[e], raw[e]) + (led[e][4:] if e in led else (None, None)) for e in emails}
 
         def script(wait):
-            self.set(2, 1.2)
+            self.set(1.2)
             wait(2)                                   # first sight at 0: from here every byte is billed
             th = threading.Thread(target=writer)
             th.start()
             try:
                 wait(4)
-                self.set(2, 1.5)
+                self.set(1.5)
                 wait(4)
-                self.set(3, 1.3)
+                self.set(1.3)
                 wait(3)
-                self.quiet(xm.op_remove, 2)           # #3 at 1.3 still owns them: the ledger stays
-                wait(4)
                 for e, (credited, sent, lraw, lextra) in settle(wait).items():
                     self.assertEqual(credited, lextra, e)
                     self.assertEqual(sent, lraw, e)
                     self.assertTrue(x(sent, 1.2) <= credited <= x(sent, 1.5), (e, sent, credited))
-                self.quiet(xm.op_remove, 3)           # nothing multiplied: ledger pruned
+                self.quiet(xm.op_remove)
                 wait(3)
                 frozen = {e: v[0] for e, v in settle(wait).items()}
                 wait(6)
                 after = settle(wait)
                 self.assertEqual({e: v[0] for e, v in after.items()}, frozen, "billed while unmultiplied")
                 self.assertTrue(all(v[2] is None for v in after.values()))
-                self.set(2, 1.2)
+                self.set(1.2)
                 wait(6)
                 for e, (credited, sent, lraw, lextra) in settle(wait).items():
                     self.assertEqual(credited - frozen[e], lextra, e)
@@ -300,8 +295,8 @@ class EdgeCases:
         on PostgreSQL the ticks must have met locked rows and skipped them (SKIP LOCKED), billing them later."""
         emails = [f"h{i}" for i in range(60)]
         self.penv.seed_many([(e, [2, 3], 0, 0) for e in emails])
-        self.set(2, 1.2)
-        self.set(3, 1.2)
+        self.set(1.2)
+        self.set(1.2)
         if self.kind == "sqlite":
             self.assertEqual(self.q("PRAGMA journal_mode")[0][0], "wal")
         raw, lock, stop, errors = {e: [0, 0] for e in emails}, threading.Lock(), threading.Event(), []
@@ -330,8 +325,8 @@ class EdgeCases:
 
         real, met_locked = xm.Database.counters, [0]
 
-        def spy(db, ids, lock=False):
-            got = real(db, ids, lock)
+        def spy(db, lock=False):
+            got = real(db, lock)
             met_locked[0] += lock and len(got) < len(emails)
             return got
 
@@ -352,7 +347,7 @@ class EdgeCases:
         ledger consistent."""
         emails = [f"k{i}" for i in range(15)]
         self.penv.seed_many([(e, [2], 0, 0) for e in emails])
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()                                   # first sight at 0
         child = textwrap.dedent(f"""
             import sys, time
@@ -427,14 +422,14 @@ class EdgeCases:
     # ------------------------------------------------------------------ data integrity, boundary values
 
     def test_thousands_of_tiny_requests_lose_no_byte(self):
-        """3000 HTTP-sized reports (1 B to 1.5 KB) at 1.001x, 1.234x and 9.999x, billed every few reports: the extra
-        is floor(raw x (k - 1)) to the byte, and what is carried over is exactly the remainder, below one byte."""
+        """3000 HTTP-sized reports (1 B to 1.5 KB) at 1.234x, billed every few reports: the extra is
+        floor(raw × (k − 1)) to the byte, and what is carried over is exactly the remainder, below one byte."""
         self.add_inbounds(4)
-        ks, names = {2: 1.001, 3: 1.234, 4: 9.999}, {2: "t2", 3: "t3", 4: "t4"}
+        k, names = 1.234, {2: "t2", 3: "t3", 4: "t4"}
         for ib, e in names.items():
             self.seed(e, [ib])
         db = xm.db_connect(self.db)
-        xm.bill(db, ks)
+        xm.bill(db, k)
         rng, raw, pending = random.Random(5), {e: [0, 0] for e in names.values()}, []
         for _ in range(3000):
             e, u, d = rng.choice(list(raw)), rng.randrange(1, 300), rng.randrange(1, 1500)
@@ -444,22 +439,22 @@ class EdgeCases:
             if rng.random() < 0.2:
                 self.penv.add_traffic_batch(pending)
                 pending = []
-                xm.bill(db, ks)
+                xm.bill(db, k)
         self.penv.add_traffic_batch(pending)
-        xm.bill(db, ks)
+        xm.bill(db, k)
         led = self.ledger_rows()
-        for ib, e in names.items():
+        rem = xm.mult_fp(k) - xm.SCALE
+        for e in names.values():
             u, d = raw[e]
-            k = xm.mult_fp(ks[ib]) - xm.SCALE
-            self.assertEqual(self.used(e), (u + x(u, ks[ib]), d + x(d, ks[ib])), e)
-            self.assertEqual(led[e][2:4], (u * k % xm.SCALE, d * k % xm.SCALE), e)
+            self.assertEqual(self.used(e), (u + x(u, k), d + x(d, k)), e)
+            self.assertEqual(led[e][2:4], (u * rem % xm.SCALE, d * rem % xm.SCALE), e)
 
     def test_credit_that_would_pass_the_cap_stops_exactly_at_it(self):
         """A counter 120 MB below the panel's cap (TrafficMax, below int64) at 3x: 50 MB of traffic would credit 100 MB;
         it gets exactly the 70 MB that fill it to the cap, and the ledger records 70 MB. Nothing errors on either
         database (PostgreSQL raises on bigint overflow)."""
         self.seed("b", [2], down=xm.TRAFFIC_MAX - 120 * MB)
-        self.set(2, 3)
+        self.set(3)
         self.tick()
         self.panel.add_traffic("b", down=50 * MB)
         self.tick()
@@ -484,7 +479,7 @@ class TestEdgeCasesPostgres(EdgeCases, PgBase):
 class TestRateLimit(Base):
     """How fast a counter may move before it counts as rewritten: exact at the boundary, per direction, over the
     right window. compute_plan is pure, so the clock is ours."""
-    M = {"b": (1200, 2, (2,))}
+    M = {"b": (1200,)}
     LIM = 125_000_000                             # 1000 Mbit/s in bytes/s
 
     def plan(self, up, down, updated_at=1000, now=1007, synced_at=None, max_bps=LIM):
@@ -530,7 +525,7 @@ class TestRateLimit(Base):
             xm.load_config()
         configure(0.001)                          # 125 bytes/s
         self.seed("b", [2])
-        self.set(2, 1.2)
+        self.set(1.2)
         self.tick()
         self.panel.add_traffic("b", down=10_000)
         with self.assertLogs("xui-mult", "WARNING"):

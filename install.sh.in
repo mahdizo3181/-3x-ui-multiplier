@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# xui-mult installer — per-inbound traffic multipliers for 3X-UI (verified on v3.8.5)
+# xui-mult installer — panel-wide traffic multiplier for 3X-UI (verified on v3.8.5)
 # Works with both panel databases: SQLite (default) and PostgreSQL (detected from the panel's own settings).
 # Usage:  bash install.sh            install or upgrade
 #         bash install.sh uninstall  remove (clients and their usage are not touched)
@@ -102,7 +102,7 @@ if [[ ! -f $CONF_DIR/config.json ]]; then
   [[ $PIN == auto && $PANEL_DB == sqlite && $XUI_DB != /etc/x-ui/x-ui.db ]] && PIN=$XUI_DB
   "$PY" - "$PIN" "$CONF_DIR/config.json" <<'PYEOF'
 import json, sys
-cfg = {"db": sys.argv[1], "interval": 7, "inbounds": {}}
+cfg = {"db": sys.argv[1], "interval": 7, "multiplier": None}
 open(sys.argv[2], "w").write(json.dumps(cfg, indent=2) + "\n")
 PYEOF
 fi
@@ -114,7 +114,7 @@ chmod 600 "$CONF_DIR/config.json"      # may hold a PostgreSQL password if one w
 # --- systemd service
 cat > "$UNIT" <<EOF
 [Unit]
-Description=xui-mult: per-inbound traffic multipliers for 3X-UI
+Description=xui-mult: panel-wide traffic multiplier for 3X-UI
 Documentation=https://github.com/mahdizo3181/-3x-ui-multiplier
 After=network-online.target x-ui.service postgresql.service
 Wants=network-online.target
@@ -164,4 +164,4 @@ if [[ -t 1 && ${XUI_MULT_NO_MENU:-} != 1 ]] && { : </dev/tty; } 2>/dev/null; the
   sleep 1
   exec "$BIN" </dev/tty
 fi
-echo "Next: give a tunnel inbound its multiplier, e.g.  xui-mult set 2 1.2   (or run xui-mult for the menu)"
+echo "Next: set the panel multiplier, e.g.  xui-mult set 1.2   (or run xui-mult for the menu)"
